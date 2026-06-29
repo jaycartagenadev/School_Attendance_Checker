@@ -1,0 +1,147 @@
+services:
+  # ─────────────────────────────────────────
+  # PostgreSQL
+  # ─────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: sa_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-school_attendance}
+      POSTGRES_USER: ${POSTGRES_USER:-sa_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-YourPassword123!}
+      PGDATA: /data/postgres
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/data/postgres
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sa_user} -d ${POSTGRES_DB:-school_attendance}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - sa_network
+
+  # ─────────────────────────────────────────
+  # Redis
+  # ─────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: sa_redis
+    restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD:-redis123} --appendonly yes
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "-a", "${REDIS_PASSWORD:-redis123}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - sa_network
+
+  # ─────────────────────────────────────────
+  # MinIO Object Storage
+  # ─────────────────────────────────────────
+  minio:
+    image: minio/minio:latest
+    container_name: sa_minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin123}
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    networks:
+      - sa_network
+
+  # ─────────────────────────────────────────
+  # School Attendance API
+  # ─────────────────────────────────────────
+  api:
+    build:
+      context: ./backend
+      dockerfile: ../docker/api/Dockerfile
+    container_name: sa_api
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-school_attendance};Username=${POSTGRES_USER:-sa_user};Password=${POSTGRES_PASSWORD:-YourPassword123!}"
+      ConnectionStrings__Redis: "redis:6379,password=${REDIS_PASSWORD:-redis123}"
+      Jwt__Secret: ${JWT_SECRET:-CHANGE_THIS_TO_A_LONG_RANDOM_SECRET_AT_LEAST_32_CHARS_123}
+      Jwt__Issuer: ${JWT_ISSUER:-SchoolAttendanceAPI}
+      Jwt__Audience: ${JWT_AUDIENCE:-SchoolAttendanceMobile}
+      Jwt__AccessTokenExpiryMinutes: ${JWT_ACCESS_EXPIRY:-15}
+      Jwt__RefreshTokenExpiryDays: ${JWT_REFRESH_EXPIRY:-7}
+      MinIO__Endpoint: "minio:9000"
+      MinIO__AccessKey: ${MINIO_ACCESS_KEY:-minioadmin}
+      MinIO__SecretKey: ${MINIO_SECRET_KEY:-minioadmin123}
+      MinIO__UseSSL: "false"
+    ports:
+      - "${API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - sa_network
+
+  # ─────────────────────────────────────────
+  # pgAdmin (Development only)
+  # ─────────────────────────────────────────
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: sa_pgadmin
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@school.local}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin123}
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+    ports:
+      - "${PGADMIN_PORT:-5050}:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      - postgres
+    networks:
+      - sa_network
+    profiles:
+      - dev
+
+volumes:
+  postgres_data:
+    name: sa_postgres_data
+  redis_data:
+    name: sa_redis_data
+  minio_data:
+    name: sa_minio_data
+  pgadmin_data:
+    name: sa_pgadmin_data
+
+networks:
+  sa_network:
+    name: sa_network
+    driver: bridge
